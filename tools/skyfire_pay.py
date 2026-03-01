@@ -31,6 +31,14 @@ def call_paid_api(service_url: str, endpoint: str, payload: dict) -> dict:
     return response.json()
 
 
+def call_paid_get_api(service_url: str, endpoint: str, params: dict | None = None) -> dict:
+    """Call a paid external GET API using Skyfire to handle payment."""
+    headers = get_skyfire_headers(service_url)
+    response = requests.get(endpoint, headers=headers, params=params or {}, timeout=60)
+    response.raise_for_status()
+    return response.json()
+
+
 def check_connection() -> dict:
     """Verify Skyfire API key and base URL. Skyfire has no public wallet balance endpoint."""
     response = requests.post(
