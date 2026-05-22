@@ -1,6 +1,4 @@
-composio
-crewai
-python-dotenv
-requests
-snowflake-connector-python
-streamlit
+# ToolForge dependencies.
+# Installs the package itself (editable) plus its dependencies and dev tools.
+# The dependency list lives in pyproject.toml — that stays the single source of truth.
+-e .[dev]

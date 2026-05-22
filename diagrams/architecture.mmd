@@ -1,0 +1,63 @@
+%% ToolForge — what is built so far (Phases 0, 1, 2).
+%% Phase 3+ (sandbox, agents, Flow, CLI) not yet implemented.
+%% Render: https://mermaid.live  or any Mermaid-aware viewer.
+
+graph TD
+    subgraph P0["Phase 0 — Environment and scaffold (DONE)"]
+        ENV[".env / .env.example<br/>secrets and config values"]
+        CFG["config.py<br/>loads .env, require(), validate()"]
+        STATE["state.py<br/>Pydantic data contracts (stubs)"]
+        CONF["conftest.py<br/>adds src/ to test import path"]
+        PYPROJ["pyproject.toml<br/>deps + project metadata"]
+    end
+
+    subgraph P1["Phase 1 — Snowflake tool registry (DONE)"]
+        SCHEMA["registry/schema.sql<br/>tools table DDL"]
+        RCLIENT["registry/client.py<br/>opens Snowflake connection"]
+        EMB["registry/embeddings.py<br/>embeds text via OpenAI"]
+        REG["registry/registry.py<br/>save_tool / load_tool / search_tool"]
+        CHK["scripts/check_snowflake.py<br/>setup verification helper"]
+        TREG["tests/test_registry.py"]
+    end
+
+    subgraph P2["Phase 2 — Composio integration layer (DONE)"]
+        CCLIENT["composio_layer/client.py<br/>Composio client + session"]
+        DISC["composio_layer/discovery.py<br/>discover_tools / get_action_schema"]
+        TCMP["tests/test_composio_layer.py"]
+    end
+
+    SNOW[("Snowflake<br/>tools registry table")]
+    OPENAI["OpenAI API<br/>text-embedding-3-small"]
+    COMPOSIO["Composio API<br/>500+ toolkits"]
+
+    %% Phase 0 feeds every layer
+    CFG --> RCLIENT
+    CFG --> EMB
+    CFG --> CCLIENT
+
+    %% Phase 1 wiring
+    SCHEMA -. defines .-> SNOW
+    RCLIENT --> SNOW
+    EMB --> OPENAI
+    REG --> RCLIENT
+    REG --> EMB
+    CHK --> RCLIENT
+    TREG -. tests .-> REG
+
+    %% Phase 2 wiring
+    CCLIENT --> COMPOSIO
+    DISC --> CCLIENT
+    TCMP -. tests .-> DISC
+
+    %% Not yet built
+    NEXT["Phase 3+ — validation sandbox,<br/>3 agents, Flow orchestration, CLI<br/>(NOT built yet)"]
+    STATE -. consumed later by .-> NEXT
+    REG -. consumed later by .-> NEXT
+    DISC -. consumed later by .-> NEXT
+
+    classDef done fill:#d4edda,stroke:#28a745,color:#000;
+    classDef ext fill:#cce5ff,stroke:#004085,color:#000;
+    classDef todo fill:#f8d7da,stroke:#dc3545,color:#000,stroke-dasharray:5 5;
+    class ENV,CFG,STATE,CONF,PYPROJ,SCHEMA,RCLIENT,EMB,REG,CHK,TREG,CCLIENT,DISC,TCMP done;
+    class SNOW,OPENAI,COMPOSIO ext;
+    class NEXT todo;

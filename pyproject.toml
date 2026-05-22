@@ -1,0 +1,30 @@
+[project]
+name = "toolforge"
+version = "0.1.0"
+description = "A self-extending agent that builds, tests, and caches its own tools."
+requires-python = ">=3.11"
+dependencies = [
+    "crewai",
+    "composio",
+    "composio_crewai",
+    "openai",
+    "snowflake-connector-python>=3.6",
+    "python-dotenv",
+    "pydantic",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+markers = [
+    "slow: long-running tests (e.g. the real 3-minute sandbox timeout) — excluded by default",
+]
+addopts = "-m 'not slow'"

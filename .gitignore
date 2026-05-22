@@ -1,3 +1,16 @@
 .env
 __pycache__/
 *.pyc
+
+# Python build artifacts
+*.egg-info/
+build/
+dist/
+
+# Composio runtime cache
+.composio_cache/
+
+# Vendor doc dumps — scraped reference, kept local only, never committed.
+docs_composio/
+docs_crew/
+docs_snowflake/
