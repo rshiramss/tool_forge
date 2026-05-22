@@ -143,53 +143,57 @@ def _execute_code(tool: ToolRecord, request: str, context: str = "") -> str:
 
 # --- composio-tool execution ----------------------------------------------
 
-def _resolve_composio_args(
-    tool: ToolRecord, request: str, context: str = ""
-) -> list[tuple[str, dict]]:
-    """Resolve each plan step into an ``(action_slug, arguments)`` pair.
+# Marker appended to the human-readable result string so flow.py can recover the
+# structured per-step outputs for downstream sub-tasks. Kept as a stable token
+# rather than a side-channel return to avoid changing execute_tool's signature.
+STRUCTURED_OUTPUTS_MARKER = "STRUCTURED_OUTPUTS:"
+_MAX_PRIOR_OUTPUTS_CHARS = 6000
 
-    The slug always comes from the saved plan — never the LLM. The LLM fills the
-    per-step argument values from the request, the upstream context, and each
-    action's input schema (the tool's persisted ``args_schema``, with a live
-    lookup as fallback).
+
+def _resolve_one_step(
+    step: Any,
+    persisted: dict,
+    request: str,
+    upstream: str,
+    prior_outputs: list[dict],
+) -> dict:
+    """Resolve a single step's arguments using request, upstream context, and the
+    outputs of earlier steps in this same plan.
+
+    The LLM sees only one step at a time — so when step N needs an ID produced
+    by step N-1, that ID is already in ``prior_outputs`` and can be filled into
+    the EXACT parameter name listed in the action's schema.
     """
-    plan = tool.plan
-    if plan is None or not plan.steps:
-        return []
-
-    persisted = tool.args_schema if isinstance(tool.args_schema, dict) else {}
-
-    step_blocks: list[str] = []
-    for index, step in enumerate(plan.steps):
-        block = (
-            f"{index + 1}. {step.action} (toolkit {step.toolkit}) — {step.purpose}\n"
-            f"   arg_mapping hint: {step.arg_mapping}"
+    params = persisted.get(step.action) or action_params(step.action)
+    prior_block = ""
+    if prior_outputs:
+        payload = json.dumps(prior_outputs, default=str)
+        if len(payload) > _MAX_PRIOR_OUTPUTS_CHARS:
+            payload = payload[:_MAX_PRIOR_OUTPUTS_CHARS] + " …(truncated)"
+        prior_block = (
+            "\nPrior steps in this plan already executed. Their structured "
+            "outputs (pull required IDs and values from this — never invent):\n"
+            f"{payload}\n"
         )
-        params = persisted.get(step.action) or action_params(step.action)
-        if params:
-            block += f"\n   Parameters (use these EXACT names):\n{params}"
-        step_blocks.append(block)
-    steps_desc = "\n".join(step_blocks)
-
     prompt = (
         f'User request: "{request}"\n\n'
-        f"Composio plan steps:\n{steps_desc}\n"
-        f"{_context_block(context)}\n"
-        "For each step, resolve the concrete arguments to pass to the action. "
-        "Use the EXACT parameter names listed for that step. Fill every "
-        "parameter for which the request or an earlier step's output provides a "
-        "value — content, body, and markdown fields in particular MUST be "
-        "populated from that data, never left empty. Return step_arguments: one "
-        "JSON object per step, in order. Never invent values that are absent."
+        f"Step: {step.action} (toolkit {step.toolkit}) — {step.purpose}\n"
+        f"arg_mapping hint: {step.arg_mapping}\n"
+        f"Parameters (use these EXACT names):\n{params}\n"
+        f"{_context_block(upstream)}"
+        f"{prior_block}\n"
+        "Resolve the arguments for THIS step only. Return step_arguments as a "
+        "one-element list whose only entry is the arguments object. Fill every "
+        "parameter for which the request, the upstream context, or a prior "
+        "step's output provides a value — content/body/markdown fields in "
+        "particular MUST be populated from that data, never left empty. Never "
+        "invent values that are absent."
     )
     result = _extract(prompt, _ComposioArgs)
-    extracted = result.step_arguments if isinstance(result, _ComposioArgs) else []
-
-    pairs: list[tuple[str, dict]] = []
-    for index, step in enumerate(plan.steps):
-        args = extracted[index] if index < len(extracted) else {}
-        pairs.append((step.action, args if isinstance(args, dict) else {}))
-    return pairs
+    if isinstance(result, _ComposioArgs) and result.step_arguments:
+        first = result.step_arguments[0]
+        return first if isinstance(first, dict) else {}
+    return {}
 
 
 @lru_cache(maxsize=1)
@@ -198,50 +202,94 @@ def _multi_execute_tool() -> Any:
     return session_tools(only=(_MULTI_EXECUTE,))[0]
 
 
-def _fire_composio(tool: ToolRecord, steps: list[tuple[str, dict]]) -> str:
-    """Execute a composio plan for real through COMPOSIO_MULTI_EXECUTE_TOOL.
+def _fire_one(slug: str, args: dict, tool_name: str) -> tuple[dict, str | None]:
+    """Execute a single Composio step.
 
-    Composio injects authentication — ToolForge passes only resolved arguments,
-    never a credential.
+    Returns ``(structured_response, error_or_None)``. The structured response is
+    the action's raw ``response`` dict — fed forward to later steps via
+    ``prior_outputs`` so chained calls can pick out IDs and other real values.
     """
     try:
         response = _multi_execute_tool().run(
-            tools=[{"tool_slug": slug, "arguments": args} for slug, args in steps],
+            tools=[{"tool_slug": slug, "arguments": args}],
             sync_response_to_workbench=False,
-            thought=f"Execute the saved ToolForge plan '{tool.name}'.",
+            thought=f"Execute step of '{tool_name}'.",
             current_step="EXECUTING_TOOL",
         )
-    except Exception as exc:  # noqa: BLE001 - a Composio failure is a failed run
-        return f"Composio tool '{tool.name}' failed to execute: {exc}"
+    except Exception as exc:  # noqa: BLE001 - a Composio failure is a failed step
+        return {}, f"{exc}"
 
     data = _attr(response, "data", default={}) or {}
     results = _attr(data, "results", default=[]) or []
-    errors = _attr(data, "error_count", default=0)
-    lines = [
-        f"  {_attr(r, 'tool_slug', default='?')}: "
-        f"{_attr(r, 'error', default=None) or _attr(r, 'response', default='ok')}"
-        for r in results
-    ]
-    header = f"Composio tool '{tool.name}' executed ({errors} error(s)):"
-    return header + "\n" + "\n".join(lines) if lines else header + " (no results)"
+    if not results:
+        return {}, "no result"
+    raw = results[0]
+    err = _attr(raw, "error", default=None)
+    resp = _attr(raw, "response", default=None)
+    if isinstance(resp, dict):
+        return resp, (err if err else None)
+    return ({"raw": resp} if resp is not None else {}), (err if err else None)
+
+
+def _format_result(
+    tool_name: str,
+    summary_lines: list[str],
+    errors: int,
+    prior_outputs: list[dict],
+) -> str:
+    """Build the human-readable result, with the structured outputs appended as
+    a JSON block under :data:`STRUCTURED_OUTPUTS_MARKER` for the flow to parse.
+    """
+    header = f"Composio tool '{tool_name}' executed ({errors} error(s)):"
+    body = "\n".join(summary_lines) if summary_lines else "  (no results)"
+    payload = json.dumps(prior_outputs, default=str)
+    return f"{header}\n{body}\n\n{STRUCTURED_OUTPUTS_MARKER}\n{payload}"
 
 
 def _execute_composio(tool: ToolRecord, request: str, context: str = "") -> str:
-    """Run — or, when execution is gated off, prepare — a composio tool."""
-    steps = _resolve_composio_args(tool, request, context)
-    if not steps:
+    """Run — or, when execution is gated off, prepare — a composio tool.
+
+    Steps are executed one at a time. Each step's structured response is fed
+    into the next step's argument resolver, so chained actions (e.g. fetch IDs,
+    then read details by ID) carry their real values forward without relying
+    on the LLM to remember anything across steps.
+    """
+    plan = tool.plan
+    if plan is None or not plan.steps:
         return f"Composio tool '{tool.name}' has no plan steps to run."
 
+    persisted = tool.args_schema if isinstance(tool.args_schema, dict) else {}
+
     if not config.ALLOW_COMPOSIO_EXECUTION:
-        prepared = "\n".join(
-            f"  {slug}  arguments={args}" for slug, args in steps
-        )
+        # Prepare-mode: resolve from request + upstream context only (no live
+        # step outputs are available because nothing actually runs).
+        prepared_lines: list[str] = []
+        empty_prior: list[dict] = []
+        for step in plan.steps:
+            args = _resolve_one_step(step, persisted, request, context, empty_prior)
+            prepared_lines.append(f"  {step.action}  arguments={args}")
         return (
             f"Composio tool '{tool.name}' prepared (NOT executed — "
-            f"ALLOW_COMPOSIO_EXECUTION is off):\n{prepared}"
+            f"ALLOW_COMPOSIO_EXECUTION is off):\n" + "\n".join(prepared_lines)
         )
 
-    return _fire_composio(tool, steps)
+    prior_outputs: list[dict] = []
+    summary_lines: list[str] = []
+    errors = 0
+    for step in plan.steps:
+        args = _resolve_one_step(step, persisted, request, context, prior_outputs)
+        resp, err = _fire_one(step.action, args, tool.name)
+        if err:
+            errors += 1
+            summary_lines.append(f"  {step.action}: {err}")
+            # Stop the chain — later steps almost certainly depend on this one.
+            break
+        prior_outputs.append(
+            {"step": step.action, "arguments": args, "response": resp}
+        )
+        summary_lines.append(f"  {step.action}: ok")
+
+    return _format_result(tool.name, summary_lines, errors, prior_outputs)
 
 
 # --- public entry point ---------------------------------------------------

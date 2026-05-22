@@ -92,6 +92,11 @@ class SubTask(BaseModel):
     tool_record: ToolRecord | None = None
     validation: ValidationResult | None = None
     result: str = ""
+    # Structured outputs of each composio plan step (one dict per step, in order),
+    # parsed from the executor's STRUCTURED_OUTPUTS payload. Empty for code tools
+    # or for runs that produced no structured data. Downstream sub-tasks read this
+    # so they can pull real IDs/values instead of re-fetching or guessing.
+    structured_result: list[dict] = Field(default_factory=list)
     saved: bool = False                 # True if the built tool was saved on confirm
 
 

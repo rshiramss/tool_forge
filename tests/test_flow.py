@@ -243,6 +243,61 @@ def test_multi_step_wires_outputs(monkeypatch):
     assert "Step 1" in state.result and "Step 2" in state.result
 
 
+def test_structured_outputs_forwarded_to_next_subtask(monkeypatch):
+    """An earlier sub-task's structured outputs (e.g. fetched message IDs) must
+    be in the downstream sub-task's context — fix for the Gmail → Docs bug
+    where step 2 re-queried with an empty result instead of using step 1's data.
+    """
+    monkeypatch.setattr(
+        flow_module, "decompose_request",
+        lambda req: RequestPlan(subtasks=[
+            SubTask(index=0, description="fetch emails"),
+            SubTask(index=1, description="make doc", depends_on=[0]),
+        ]),
+    )
+    monkeypatch.setattr(flow_module, "search_tool", lambda q, k=3: [])
+    monkeypatch.setattr(
+        flow_module, "plan",
+        lambda req: RoutingDecision(route="build", tool_spec=req),
+    )
+    monkeypatch.setattr(
+        flow_module, "build_code_tool",
+        lambda spec, name=None: _code_tool("t"),
+    )
+    monkeypatch.setattr(flow_module, "validate_tool", lambda t: ValidationResult(passed=True))
+    monkeypatch.setattr(flow_module, "save_tool", lambda t: None)
+
+    seen_context: dict[str, str] = {}
+
+    structured_payload = (
+        '[{"step": "GMAIL_FETCH_EMAILS", "arguments": {}, '
+        '"response": {"messages": [{"messageId": "abc123"}]}}]'
+    )
+
+    def fake_execute(tool, request, context=""):
+        seen_context[request] = context
+        if request == "fetch emails":
+            return f"summary of fetch\n\nSTRUCTURED_OUTPUTS:\n{structured_payload}"
+        return "doc created"
+
+    monkeypatch.setattr(flow_module, "execute_tool", fake_execute)
+
+    state = run_toolforge("emails then a doc")
+    # Step 1's summary is stripped of the marker before being stored.
+    assert "STRUCTURED_OUTPUTS:" not in state.plan.subtasks[0].result
+    assert state.plan.subtasks[0].structured_result == [
+        {
+            "step": "GMAIL_FETCH_EMAILS",
+            "arguments": {},
+            "response": {"messages": [{"messageId": "abc123"}]},
+        }
+    ]
+    # Step 2's context contains the JSON so its arg extractor can pull messageId.
+    downstream = seen_context["make doc"]
+    assert "Structured data from step 1" in downstream
+    assert "abc123" in downstream
+
+
 def test_needs_connection_blocks_whole_run(monkeypatch):
     """A needs_connection sub-task aborts the run before anything executes."""
     monkeypatch.setattr(

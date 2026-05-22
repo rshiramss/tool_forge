@@ -20,6 +20,8 @@ Sub-task iteration is the one CrewAI loop — a self-loop on the ``"run"`` label
 The build/validate/retry cycle inside a sub-task is a plain inner loop.
 """
 
+import json
+
 from crewai.flow.flow import Flow, listen, router, start
 
 from toolforge import config
@@ -30,7 +32,7 @@ from toolforge.agents import (
     plan,
     validate_tool,
 )
-from toolforge.executor import execute_tool
+from toolforge.executor import STRUCTURED_OUTPUTS_MARKER, execute_tool
 from toolforge.interaction import NonInteractive
 from toolforge.registry import increment_usage, save_tool, search_tool
 from toolforge.state import (
@@ -75,13 +77,53 @@ def _resolve_tool(
     return tool, validation
 
 
+# Cap on JSON dumped into a downstream sub-task's context — prevents one huge
+# upstream response from blowing the LLM's input budget.
+_MAX_STRUCTURED_CHARS = 6000
+
+
+def _split_structured_outputs(result: str) -> tuple[str, list[dict]]:
+    """Pull the executor's ``STRUCTURED_OUTPUTS:`` JSON block off the result.
+
+    Returns ``(human_readable_summary, structured_outputs)``. Code tools (and
+    legacy composio results without the marker) return the original string and
+    an empty list — nothing to forward.
+    """
+    if not result or STRUCTURED_OUTPUTS_MARKER not in result:
+        return result, []
+    summary, _, payload = result.partition(STRUCTURED_OUTPUTS_MARKER)
+    try:
+        parsed = json.loads(payload.strip())
+    except (ValueError, TypeError):
+        return summary.rstrip(), []
+    if isinstance(parsed, list):
+        # Keep only dict entries; defensive against unexpected shapes.
+        return summary.rstrip(), [item for item in parsed if isinstance(item, dict)]
+    return summary.rstrip(), []
+
+
 def _dependency_context(plan_: RequestPlan, subtask: SubTask) -> str:
-    """Gather the results of a sub-task's dependencies into one context string."""
+    """Gather the results of a sub-task's dependencies into one context string.
+
+    Each dependency contributes both its human-readable summary and, when
+    available, the structured per-step outputs as JSON. Downstream argument
+    extraction can then pull real IDs/values instead of guessing from prose.
+    """
     blocks: list[str] = []
     for dep_index in subtask.depends_on:
         if 0 <= dep_index < len(plan_.subtasks):
             dep = plan_.subtasks[dep_index]
-            blocks.append(f"Step {dep.index + 1} ({dep.description}):\n{dep.result}")
+            block = f"Step {dep.index + 1} ({dep.description}):\n{dep.result}"
+            if dep.structured_result:
+                payload = json.dumps(dep.structured_result, default=str)
+                if len(payload) > _MAX_STRUCTURED_CHARS:
+                    payload = payload[:_MAX_STRUCTURED_CHARS] + " …(truncated)"
+                block += (
+                    f"\n\nStructured data from step {dep.index + 1} "
+                    f"(use these exact values — do not invent or re-query):\n"
+                    f"{payload}"
+                )
+            blocks.append(block)
     return "\n\n".join(blocks)
 
 
@@ -175,7 +217,10 @@ class ToolForgeFlow(Flow[ToolForgeState]):
             )
             return
 
-        subtask.result = execute_tool(tool, subtask.description, context=context)
+        raw_result = execute_tool(tool, subtask.description, context=context)
+        summary, structured = _split_structured_outputs(raw_result)
+        subtask.result = summary
+        subtask.structured_result = structured
 
         # Opt-in save: only a freshly built tool that ran successfully.
         if not subtask.from_cache and _executed_ok(subtask.result):
