@@ -1,0 +1,49 @@
+/* ToolForge TUI styles — Phase 7 final pass.
+ *
+ * The layout is written against the 80x24 minimum supported terminal
+ * (buildtui §8.1). Modals own their own sizing in their ``DEFAULT_CSS``
+ * blocks for cohesion with the screen class; this file owns the shared
+ * shell (input bar, body split, panels, spinner).
+ */
+
+Screen {
+    background: $surface;
+}
+
+/* The request bar sits at the top, fixed height, with a clear focus border. */
+Input#request {
+    margin: 1 2 0 2;
+    border: round $primary;
+}
+
+/* Visibly dim the input while the engine worker is in flight so the operator
+   can tell at a glance that another submission will be ignored. */
+Input#request:disabled {
+    border: round $primary 50%;
+    opacity: 0.6;
+}
+
+/* Layer-1 progress: a single-row spinner under the input. Hidden by default;
+   the ``is_running`` watcher toggles its ``display`` while a run is alive. */
+LoadingIndicator#loading {
+    height: 1;
+    margin: 0 2;
+}
+
+/* The plan and result panels share the remaining vertical space evenly. */
+#body {
+    margin: 1 2;
+    height: 1fr;
+}
+
+#plan {
+    border: round $accent;
+    height: 1fr;
+    margin-bottom: 1;
+}
+
+#result {
+    border: round $accent;
+    padding: 1 2;
+    height: 1fr;
+}

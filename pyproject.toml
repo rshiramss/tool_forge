@@ -11,6 +11,7 @@ dependencies = [
     "snowflake-connector-python>=3.6",
     "python-dotenv",
     "pydantic",
+    "textual",
 ]
 
 [project.optional-dependencies]

@@ -2,6 +2,10 @@
 
 A self-extending agent that builds, tests, and caches its own tools.
 
+![ToolForge TUI](docs/screenshots/tui.svg)
+
+Launch the terminal UI with `python -m toolforge.tui`.
+
 ## What it does
 
 ToolForge is an agent that **builds its own tools on demand and remembers them**.

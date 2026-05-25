@@ -14,3 +14,7 @@ dist/
 docs_composio/
 docs_crew/
 docs_snowflake/
+docs_textual/
+
+# Local-only notes
+overview.md
